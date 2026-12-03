@@ -22,7 +22,7 @@ on_catch_native(js_env_t *env, js_function_t<void> fn) {
   if (e == 0) return false;
 
   try {
-    js__check_exception(env);
+    js_check_exception(env);
   } catch (const test_error &error) {
     return std::string(error.what()) == "thrown from native";
   }
@@ -34,7 +34,7 @@ void
 on_propagate(js_env_t *env, js_function_t<void> fn) {
   int e = js_call_function(env, fn);
 
-  if (e < 0) js__check_exception(env);
+  if (e < 0) js_check_exception(env);
 }
 
 std::string
@@ -44,9 +44,13 @@ on_describe(js_env_t *env, js_function_t<void> fn) {
   assert(e < 0);
 
   try {
-    js__check_exception(env);
-  } catch (const js_exception_t &error) {
-    return error.what();
+    js_check_exception(env);
+  } catch (const std::invalid_argument &error) {
+    return std::string("invalid argument: ") + error.what();
+  } catch (const std::out_of_range &error) {
+    return std::string("out of range: ") + error.what();
+  } catch (const std::runtime_error &error) {
+    return std::string("runtime error: ") + error.what();
   }
 
   return "";
@@ -127,9 +131,15 @@ main() {
 
   assert(run(env, "try { propagate(() => { throw 42 }); false } catch (e) { e === 42 }"));
 
-  assert(run(env, "describe(() => { throw new TypeError('bad') }) === 'TypeError: bad'"));
+  assert(run(env, "const typeError = new TypeError('from js'); try { propagate(() => { throw typeError }); false } catch (e) { e === typeError }"));
 
-  assert(run(env, "describe(() => { throw 42 }) === '42'"));
+  assert(run(env, "describe(() => { throw new TypeError('bad') }) === 'invalid argument: TypeError: bad'"));
+
+  assert(run(env, "describe(() => { throw new RangeError('bad') }) === 'out of range: RangeError: bad'"));
+
+  assert(run(env, "describe(() => { throw new Error('bad') }) === 'runtime error: Error: bad'"));
+
+  assert(run(env, "describe(() => { throw 42 }) === 'runtime error: 42'"));
 
   e = js_close_handle_scope(env, scope);
   assert(e == 0);

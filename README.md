@@ -272,7 +272,24 @@ When exceptions are enabled, a native function that is not declared `noexcept` m
 | `std::exception`        | `Error` with the message of `what()`                |
 | Any other exception     | `Error` with the message "Unknown native exception" |
 
-If a JavaScript exception is already pending when the C++ exception is thrown, the pending exception is kept. Declaring a function `noexcept` skips the exception handling. When exceptions are disabled, there is no exception handling, and functions don't need to be declared `noexcept`.
+If a JavaScript exception is already pending when the C++ exception is thrown, the pending exception is kept. A JavaScript error that was thrown in C++ by `js_check_exception()` is rethrown as the original error. Declaring a function `noexcept` skips the exception handling. When exceptions are disabled, there is no exception handling, and functions don't need to be declared `noexcept`.
+
+#### `bool js_check_exception(js_env_t *)`
+
+Check for a pending JavaScript exception, such as after `js_call_function()` fails. When exceptions are enabled, a pending exception is cleared and thrown as a C++ exception, or as the original C++ exception if it was thrown by a native function, and the function returns `false` if no exception is pending. When exceptions are disabled, the exception is left pending and the function returns `true`.
+
+```cpp
+err = js_call_function(env, fn);
+if (err < 0) js_check_exception(env);
+```
+
+The C++ exception derives from both `js_exception_t`, whose `get(js_env_t *)` returns the original error, and a standard exception chosen by the class of the error, whose `what()` describes it:
+
+| JavaScript error | C++ exception           |
+| ---------------- | ----------------------- |
+| `TypeError`      | `std::invalid_argument` |
+| `RangeError`     | `std::out_of_range`     |
+| Any other value  | `std::runtime_error`    |
 
 #### `js_create_function<fn, options>(js_env_t *, [const char *name, [size_t len,]] result)`
 
@@ -331,6 +348,23 @@ greet(js_env_t *env, js_receiver_t self, js_string_t name) {
 ```
 
 A `js_receiver_t` can be created from any handle type, and can also be the first argument of a `js_function_t` that is called from native code.
+
+#### `js_data_t<T>`
+
+A pointer to data of type `T` that was given when the function was created. When the argument after the `js_env_t *` of a native function is of type `js_data_t<T>`, it receives that pointer instead of a JavaScript argument. It is left out of the signature of the function, and may be followed by a `js_receiver_t`:
+
+```cpp
+static int32_t
+next(js_env_t *env, js_data_t<int32_t> counter) {
+  return ++*counter;
+}
+
+static int32_t counter = 0;
+
+err = js_create_function<next>(env, "next", &counter, fn);
+```
+
+The data is passed to `js_create_function()`, `js_set_property()`, and `js_set_element()` after the name. The function does not own the data, which must outlive it.
 
 #### `js_call_function<options>(js_env_t *, const js_function_t<R, A...> &, A... args, [R &result])`
 
@@ -401,6 +435,10 @@ A `number` in JavaScript with a valid range of 0 to `Number.MAX_SAFE_INTEGER` (9
 #### `double`
 
 A `number` in JavaScript with a valid range of `Number.MIN_VALUE` (5e-324) to `Number.MAX_VALUE` (1.7976931348623157e+308) and a precision of `Number.EPSILON`.
+
+#### `float`
+
+A `number` in JavaScript, passed as a `double` and narrowed to the nearest `float` when unmarshalled, as with `Math.fround()`.
 
 #### `js_bigin64_t`
 
@@ -555,7 +593,11 @@ The elements of a `TypedArray` in JavaScript that is an immutable view of elemen
 
 #### `std::optional<T>`
 
-Either `undefined` or a value of type `T`. Requires `<jstl/std.h>`.
+Either `undefined` or a value of type `T`. When `T` is a string, object, or function type, such as `std::string` or `js_object_t`, `null` is also read as no value, and no value is written as `null` rather than `undefined`. Requires `<jstl/std.h>`.
+
+#### `std::variant<T...>`
+
+A value of any one of the types `T...`, which is chosen by the JavaScript type of the value, such as `string` for `std::string` and `number` for `int32_t`. No two of the types may share a JavaScript type, so `std::variant<std::string, int32_t>` works but `std::variant<int32_t, double>` does not. A value of any other type is rejected with a `TypeError`. Requires `<jstl/std.h>`.
 
 #### `std::chrono::time_point<std::chrono::system_clock, D>`
 

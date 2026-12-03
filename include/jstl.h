@@ -252,6 +252,31 @@ struct js_receiver_t : js_handle_t {
   js_receiver_t(const js_handle_t &value) : js_handle_t(value) {}
 };
 
+template <typename T>
+struct js_data_t {
+  js_data_t() : value_(nullptr) {}
+
+  explicit js_data_t(T *value) : value_(value) {}
+
+  T *
+  get() const {
+    return value_;
+  }
+
+  T *
+  operator->() const {
+    return value_;
+  }
+
+  T &
+  operator*() const {
+    return *value_;
+  }
+
+private:
+  T *value_;
+};
+
 template <typename R, typename... A>
 struct js_function_t : js_object_t {
   js_function_t() : js_object_t() {}
@@ -922,6 +947,59 @@ struct js_type_info_t<double> {
     }
 
     return js_get_value_double(env, value, &result);
+  }
+};
+
+template <>
+struct js_type_info_t<float> {
+  using type = double;
+
+  static constexpr auto signature = js_float64;
+
+  static auto
+  marshall(float value, double &result) {
+    result = value;
+
+    return 0;
+  }
+
+  template <js_type_options_t options>
+  static auto
+  marshall(js_env_t *, float value, double &result) {
+    return marshall(value, result);
+  }
+
+  template <js_type_options_t options>
+  static auto
+  marshall(js_env_t *env, float value, js_value_t *&result) {
+    return js_create_double(env, value, &result);
+  }
+
+  static auto
+  unmarshall(double value, float &result) {
+    result = float(value);
+
+    return 0;
+  }
+
+  template <js_type_options_t options>
+  static auto
+  unmarshall(js_env_t *, double value, float &result) {
+    return unmarshall(value, result);
+  }
+
+  template <js_type_options_t options>
+  static auto
+  unmarshall(js_env_t *env, js_value_t *value, float &result) {
+    int err;
+
+    double unmarshalled;
+    err = js_type_info_t<double>::template unmarshall<options>(env, value, unmarshalled);
+    if (err < 0) return err;
+
+    result = float(unmarshalled);
+
+    return 0;
   }
 };
 
@@ -2651,10 +2729,8 @@ js__create_exception_reference(js_env_t *env, js_value_t *error) {
 
 using js_pending_exception_t = decltype(js_pending_exception);
 
-struct js_exception_t : std::runtime_error {
-  js_exception_t(js_env_t *env, js_value_t *error)
-      : std::runtime_error(js__describe_exception(env, error)),
-        error_(js__create_exception_reference(env, error)) {}
+struct js_exception_t {
+  js_exception_t(js_env_t *env, js_value_t *error) : error_(js__create_exception_reference(env, error)) {}
 
   js_handle_t
   get(js_env_t *env) const {
@@ -2669,6 +2745,13 @@ struct js_exception_t : std::runtime_error {
 
 private:
   js_persistent_t<js_handle_t> error_;
+};
+
+template <typename E>
+struct js__exception_t : E, js_exception_t {
+  js__exception_t(js_env_t *env, js_value_t *error)
+      : E(js__describe_exception(env, error)),
+        js_exception_t(env, error) {}
 };
 
 constexpr js_type_tag_t js__native_exception_tag = {0x6a73746c2d657863, 0x6e61746976652d65};
@@ -2701,25 +2784,23 @@ js__get_native_exception(js_env_t *env, js_value_t *error) {
   return *static_cast<std::exception_ptr *>(data);
 }
 
-static inline void
-js__check_exception(js_env_t *env) {
+static inline bool
+js__is_instance_of(js_env_t *env, js_value_t *value, const char *name) {
   int err;
 
-  bool is_pending;
-  err = js_is_exception_pending(env, &is_pending);
+  js_value_t *global;
+  err = js_get_global(env, &global);
   assert(err == 0);
 
-  if (!is_pending) return;
-
-  js_value_t *error;
-  err = js_get_and_clear_last_exception(env, &error);
+  js_value_t *constructor;
+  err = js_get_named_property(env, global, name, &constructor);
   assert(err == 0);
 
-  auto native_exception = js__get_native_exception(env, error);
+  bool result;
+  err = js_instanceof(env, value, constructor, &result);
+  assert(err == 0);
 
-  if (native_exception) std::rethrow_exception(native_exception);
-
-  throw js_exception_t(env, error);
+  return result;
 }
 
 static inline void
@@ -2787,6 +2868,35 @@ js__throw_typed_exception(js_env_t *env) {
 }
 #endif
 
+static inline bool
+js_check_exception(js_env_t *env) {
+  int err;
+
+  bool is_pending;
+  err = js_is_exception_pending(env, &is_pending);
+  assert(err == 0);
+
+  if (!is_pending) return false;
+
+#if JS__EXCEPTIONS
+  js_value_t *error;
+  err = js_get_and_clear_last_exception(env, &error);
+  assert(err == 0);
+
+  auto native_exception = js__get_native_exception(env, error);
+
+  if (native_exception) std::rethrow_exception(native_exception);
+
+  if (js__is_instance_of(env, error, "TypeError")) throw js__exception_t<std::invalid_argument>(env, error);
+
+  if (js__is_instance_of(env, error, "RangeError")) throw js__exception_t<std::out_of_range>(env, error);
+
+  throw js__exception_t<std::runtime_error>(env, error);
+#else
+  return true;
+#endif
+}
+
 template <bool is_noexcept, bool is_typed, typename F, typename E>
 static inline auto
 js__try(F fn, E get_env) noexcept -> decltype(fn()) {
@@ -2842,6 +2952,32 @@ js__get_typed_callback_env(js_typed_callback_info_t *info) {
   return env;
 }
 
+template <typename D>
+static inline void
+js__get_typed_callback_info(js_typed_callback_info_t *info, js_env_t *&env, void *&data) {
+  int err;
+
+  data = nullptr;
+
+  if constexpr (js_is_same<D, void>) {
+    err = js_get_typed_callback_info(info, &env, nullptr);
+  } else {
+    err = js_get_typed_callback_info(info, &env, &data);
+  }
+
+  assert(err == 0);
+}
+
+template <auto fn, typename D, typename... A>
+static inline decltype(auto)
+js__call_with_data(js_env_t *env, void *data, A &&...args) {
+  if constexpr (js_is_same<D, void>) {
+    return fn(env, static_cast<A &&>(args)...);
+  } else {
+    return fn(env, js_data_t<D>(static_cast<D *>(data)), static_cast<A &&>(args)...);
+  }
+}
+
 template <auto fn>
 struct js__typed_callback_t;
 
@@ -2880,8 +3016,8 @@ private:
   }
 };
 
-template <typename R, typename... A, R fn(js_env_t *, A...)>
-struct js__typed_callback_t<fn> {
+template <auto fn, typename D, typename R, typename... A>
+struct js__typed_env_callback_t {
   using result_t = typename js_type_info_t<R>::type;
 
   template <js_function_options_t options>
@@ -2901,13 +3037,13 @@ struct js__typed_callback_t<fn> {
 private:
   template <js_function_options_t options, size_t... I>
   static result_t
-  call(js_env_t *env, js__index_sequence_t<I...>, typename js_type_info_t<A>::type... args) noexcept {
+  call(js_env_t *env, void *data, js__index_sequence_t<I...>, typename js_type_info_t<A>::type... args) noexcept {
     js__tuple_t<A...> values;
     if (js__unmarshall_typed_values<js_type_options_t(options)>(env, values, js__index_sequence_t<I...>(), js__move(args)...) < 0) return {};
 
     return js__try<js_is_noexcept<decltype(fn)>, true>(
       [&]() -> result_t {
-        R value = fn(env, js__move(js__get<I>(values))...);
+        R value = js__call_with_data<fn, D>(env, data, js__move(js__get<I>(values))...);
 
         result_t result;
         if (js_type_info_t<R>::template marshall<js_type_options_t(options)>(env, value, result) < 0) return {};
@@ -2926,13 +3062,15 @@ private:
 
       if constexpr (options.statistics) options.statistics->event({js_function_call_t::typed});
 
-      auto env = js__get_typed_callback_env(info);
+      js_env_t *env;
+      void *data;
+      js__get_typed_callback_info<D>(info, env, data);
 
       js_handle_scope_t *scope;
       err = js_open_handle_scope(env, &scope);
       assert(err == 0);
 
-      auto result = call<options>(env, js__index_sequence_t<I...>(), js__move(args)...);
+      auto result = call<options>(env, data, js__index_sequence_t<I...>(), js__move(args)...);
 
       err = js_close_handle_scope(env, scope);
       assert(err == 0);
@@ -2949,13 +3087,15 @@ private:
 
       if constexpr (options.statistics) options.statistics->event({js_function_call_t::typed});
 
-      auto env = js__get_typed_callback_env(info);
+      js_env_t *env;
+      void *data;
+      js__get_typed_callback_info<D>(info, env, data);
 
       js_escapable_handle_scope_t *scope;
       err = js_open_escapable_handle_scope(env, &scope);
       assert(err == 0);
 
-      auto result = call<options>(env, js__index_sequence_t<I...>(), js__move(args)...);
+      auto result = call<options>(env, data, js__index_sequence_t<I...>(), js__move(args)...);
 
       if (result) {
         err = js_escape_handle(env, scope, result, &result);
@@ -2975,10 +3115,26 @@ private:
     return +[](typename js_type_info_t<A>::type... args, js_typed_callback_info_t *info) noexcept -> result_t {
       if constexpr (options.statistics) options.statistics->event({js_function_call_t::typed});
 
-      return call<options>(js__get_typed_callback_env(info), js__index_sequence_t<I...>(), js__move(args)...);
+      js_env_t *env;
+      void *data;
+      js__get_typed_callback_info<D>(info, env, data);
+
+      return call<options>(env, data, js__index_sequence_t<I...>(), js__move(args)...);
     };
   }
 };
+
+template <typename R, typename... A, R fn(js_env_t *, A...)>
+struct js__typed_callback_t<fn> : js__typed_env_callback_t<fn, void, R, A...> {};
+
+template <typename R, typename T, typename... A, R fn(js_env_t *, js_data_t<T>, A...)>
+struct js__typed_callback_t<fn> : js__typed_env_callback_t<fn, T, R, A...> {};
+
+template <typename... A, void fn(js_env_t *, A...)>
+struct js__typed_callback_t<fn> : js__typed_env_callback_t<fn, void, void, A...> {};
+
+template <typename T, typename... A, void fn(js_env_t *, js_data_t<T>, A...)>
+struct js__typed_callback_t<fn> : js__typed_env_callback_t<fn, T, void, A...> {};
 
 template <typename... A, void fn(A...)>
 struct js__typed_callback_t<fn> {
@@ -3006,8 +3162,8 @@ private:
   }
 };
 
-template <typename... A, void fn(js_env_t *, A...)>
-struct js__typed_callback_t<fn> {
+template <auto fn, typename D, typename... A>
+struct js__typed_env_callback_t<fn, D, void, A...> {
   template <js_function_options_t options>
   static auto
   create() {
@@ -3021,12 +3177,12 @@ struct js__typed_callback_t<fn> {
 private:
   template <js_function_options_t options, size_t... I>
   static void
-  call(js_env_t *env, js__index_sequence_t<I...>, typename js_type_info_t<A>::type... args) noexcept {
+  call(js_env_t *env, void *data, js__index_sequence_t<I...>, typename js_type_info_t<A>::type... args) noexcept {
     js__tuple_t<A...> values;
     if (js__unmarshall_typed_values<js_type_options_t(options)>(env, values, js__index_sequence_t<I...>(), js__move(args)...) < 0) return;
 
     js__try<js_is_noexcept<decltype(fn)>, true>(
-      [&] { fn(env, js__move(js__get<I>(values))...); },
+      [&] { js__call_with_data<fn, D>(env, data, js__move(js__get<I>(values))...); },
       [&] { return env; }
     );
   }
@@ -3039,13 +3195,15 @@ private:
 
       if constexpr (options.statistics) options.statistics->event({js_function_call_t::typed});
 
-      auto env = js__get_typed_callback_env(info);
+      js_env_t *env;
+      void *data;
+      js__get_typed_callback_info<D>(info, env, data);
 
       js_handle_scope_t *scope;
       err = js_open_handle_scope(env, &scope);
       assert(err == 0);
 
-      call<options>(env, js__index_sequence_t<I...>(), js__move(args)...);
+      call<options>(env, data, js__index_sequence_t<I...>(), js__move(args)...);
 
       err = js_close_handle_scope(env, scope);
       assert(err == 0);
@@ -3058,14 +3216,18 @@ private:
     return +[](typename js_type_info_t<A>::type... args, js_typed_callback_info_t *info) noexcept -> void {
       if constexpr (options.statistics) options.statistics->event({js_function_call_t::typed});
 
-      call<options>(js__get_typed_callback_env(info), js__index_sequence_t<I...>(), js__move(args)...);
+      js_env_t *env;
+      void *data;
+      js__get_typed_callback_info<D>(info, env, data);
+
+      call<options>(env, data, js__index_sequence_t<I...>(), js__move(args)...);
     };
   }
 };
 
 template <typename... A>
 static inline void
-js__get_callback_arguments(js_env_t *env, js_callback_info_t *info, js_value_t *argv[]) {
+js__get_callback_arguments(js_env_t *env, js_callback_info_t *info, js_value_t *argv[], void **data = nullptr) {
   int err;
 
   size_t argc = sizeof...(A);
@@ -3073,12 +3235,12 @@ js__get_callback_arguments(js_env_t *env, js_callback_info_t *info, js_value_t *
   if constexpr (js__argument_info_t<A...>::has_receiver) {
     argc--;
 
-    err = js_get_callback_info(env, info, &argc, &argv[1], &argv[0], nullptr);
+    err = js_get_callback_info(env, info, &argc, &argv[1], &argv[0], data);
     assert(err == 0);
 
     argc++;
   } else {
-    err = js_get_callback_info(env, info, &argc, argv, nullptr, nullptr);
+    err = js_get_callback_info(env, info, &argc, argv, nullptr, data);
     assert(err == 0);
   }
 
@@ -3124,8 +3286,8 @@ private:
   }
 };
 
-template <typename R, typename... A, R fn(js_env_t *, A...), bool is_noexcept>
-struct js__untyped_callback_t<fn, is_noexcept> {
+template <auto fn, bool is_noexcept, typename D, typename R, typename... A>
+struct js__untyped_env_callback_t {
   template <js_function_options_t options>
   static auto
   create() {
@@ -3143,14 +3305,15 @@ private:
       if constexpr (options.statistics) options.statistics->event({js_function_call_t::untyped});
 
       js_value_t *argv[sizeof...(A)];
-      js__get_callback_arguments<A...>(env, info, argv);
+      void *data = nullptr;
+      js__get_callback_arguments<A...>(env, info, argv, js_is_same<D, void> ? nullptr : &data);
 
       js__tuple_t<A...> args;
       if (js__unmarshall_untyped_values<js_type_options_t(options)>(env, argv, args, js__index_sequence_t<I...>()) < 0) return nullptr;
 
       return js__try<is_noexcept, false>(
         [&]() -> js_value_t * {
-          R value = fn(env, js__move(js__get<I>(args))...);
+          R value = js__call_with_data<fn, D>(env, data, js__move(js__get<I>(args))...);
 
           js_value_t *result;
           if (js_type_info_t<R>::template marshall<js_type_options_t(options)>(env, value, result) < 0) return nullptr;
@@ -3162,6 +3325,18 @@ private:
     };
   }
 };
+
+template <typename R, typename... A, R fn(js_env_t *, A...), bool is_noexcept>
+struct js__untyped_callback_t<fn, is_noexcept> : js__untyped_env_callback_t<fn, is_noexcept, void, R, A...> {};
+
+template <typename R, typename T, typename... A, R fn(js_env_t *, js_data_t<T>, A...), bool is_noexcept>
+struct js__untyped_callback_t<fn, is_noexcept> : js__untyped_env_callback_t<fn, is_noexcept, T, R, A...> {};
+
+template <typename... A, void fn(js_env_t *, A...), bool is_noexcept>
+struct js__untyped_callback_t<fn, is_noexcept> : js__untyped_env_callback_t<fn, is_noexcept, void, void, A...> {};
+
+template <typename T, typename... A, void fn(js_env_t *, js_data_t<T>, A...), bool is_noexcept>
+struct js__untyped_callback_t<fn, is_noexcept> : js__untyped_env_callback_t<fn, is_noexcept, T, void, A...> {};
 
 template <typename... A, void fn(A...), bool is_noexcept>
 struct js__untyped_callback_t<fn, is_noexcept> {
@@ -3194,8 +3369,8 @@ private:
   }
 };
 
-template <typename... A, void fn(js_env_t *, A...), bool is_noexcept>
-struct js__untyped_callback_t<fn, is_noexcept> {
+template <auto fn, bool is_noexcept, typename D, typename... A>
+struct js__untyped_env_callback_t<fn, is_noexcept, D, void, A...> {
   template <js_function_options_t options>
   static auto
   create() {
@@ -3213,13 +3388,14 @@ private:
       if constexpr (options.statistics) options.statistics->event({js_function_call_t::untyped});
 
       js_value_t *argv[sizeof...(A)];
-      js__get_callback_arguments<A...>(env, info, argv);
+      void *data = nullptr;
+      js__get_callback_arguments<A...>(env, info, argv, js_is_same<D, void> ? nullptr : &data);
 
       js__tuple_t<A...> args;
       if (js__unmarshall_untyped_values<js_type_options_t(options)>(env, argv, args, js__index_sequence_t<I...>()) < 0) return nullptr;
 
       js__try<is_noexcept, false>(
-        [&] { fn(env, js__move(js__get<I>(args))...); },
+        [&] { js__call_with_data<fn, D>(env, data, js__move(js__get<I>(args))...); },
         [&] { return env; }
       );
 
@@ -3293,13 +3469,14 @@ struct js_function_info_t<fn, is_noexcept> {
   }
 };
 
-template <typename R, typename... A, R fn(js_env_t *, A...), bool is_noexcept>
-struct js_function_info_t<fn, is_noexcept> {
+template <auto fn, bool is_noexcept, typename D, typename R, typename... A>
+struct js__env_function_info_t {
   using type = js_function_t<R, A...>;
 
+protected:
   template <js_function_options_t options>
   static auto
-  marshall(js_env_t *env, const char *name, size_t len, js_function_t<R, A...> &result) {
+  marshall(js_env_t *env, const char *name, size_t len, void *data, js_function_t<R, A...> &result) {
     auto typed = js_create_typed_callback<fn, options>();
 
     auto untyped = js_create_untyped_callback<fn, options, is_noexcept>();
@@ -3317,21 +3494,41 @@ struct js_function_info_t<fn, is_noexcept> {
     signature.args_len = sizeof...(A);
     signature.args = args;
 
-    return js_create_typed_function(env, name, len, untyped, &signature, reinterpret_cast<const void *>(typed), nullptr, static_cast<js_value_t **>(result));
+    return js_create_typed_function(env, name, len, untyped, &signature, reinterpret_cast<const void *>(typed), data, static_cast<js_value_t **>(result));
   }
 
   template <js_function_options_t options>
   static auto
-  marshall(js_env_t *env, const char *name, size_t len, js_handle_t &result) {
+  marshall(js_env_t *env, const char *name, size_t len, void *data, js_handle_t &result) {
     int err;
 
     js_function_t<R, A...> value;
-    err = marshall<options>(env, name, len, value);
+    err = marshall<options>(env, name, len, data, value);
     if (err < 0) return err;
 
     result = value;
 
     return 0;
+  }
+};
+
+template <typename R, typename... A, R fn(js_env_t *, A...), bool is_noexcept>
+struct js_function_info_t<fn, is_noexcept> : js__env_function_info_t<fn, is_noexcept, void, R, A...> {
+  template <js_function_options_t options, typename T>
+  static auto
+  marshall(js_env_t *env, const char *name, size_t len, T &result) {
+    return js_function_info_t::js__env_function_info_t::template marshall<options>(env, name, len, nullptr, result);
+  }
+};
+
+template <typename R, typename T, typename... A, R fn(js_env_t *, js_data_t<T>, A...), bool is_noexcept>
+struct js_function_info_t<fn, is_noexcept> : js__env_function_info_t<fn, is_noexcept, T, R, A...> {
+  using data_type = T;
+
+  template <js_function_options_t options, typename U>
+  static auto
+  marshall(js_env_t *env, const char *name, size_t len, T *data, U &result) {
+    return js_function_info_t::js__env_function_info_t::template marshall<options>(env, name, len, data, result);
   }
 };
 
@@ -3534,6 +3731,42 @@ template <auto fn, js_function_options_t options = js_function_options_t()>
 static inline auto
 js_create_function(js_env_t *env, js_handle_t &result) {
   return js_function_info_t<fn>::template marshall<options>(env, nullptr, 0, result);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_create_function(js_env_t *env, const char *name, size_t len, typename js_function_info_t<fn>::data_type *data, typename js_function_info_t<fn>::type &result) {
+  return js_function_info_t<fn>::template marshall<options>(env, name, len, data, result);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_create_function(js_env_t *env, const char *name, typename js_function_info_t<fn>::data_type *data, typename js_function_info_t<fn>::type &result) {
+  return js_function_info_t<fn>::template marshall<options>(env, name, size_t(-1), data, result);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_create_function(js_env_t *env, typename js_function_info_t<fn>::data_type *data, typename js_function_info_t<fn>::type &result) {
+  return js_function_info_t<fn>::template marshall<options>(env, nullptr, 0, data, result);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_create_function(js_env_t *env, const char *name, size_t len, typename js_function_info_t<fn>::data_type *data, js_handle_t &result) {
+  return js_function_info_t<fn>::template marshall<options>(env, name, len, data, result);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_create_function(js_env_t *env, const char *name, typename js_function_info_t<fn>::data_type *data, js_handle_t &result) {
+  return js_function_info_t<fn>::template marshall<options>(env, name, size_t(-1), data, result);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_create_function(js_env_t *env, typename js_function_info_t<fn>::data_type *data, js_handle_t &result) {
+  return js_function_info_t<fn>::template marshall<options>(env, nullptr, 0, data, result);
 }
 
 template <js_type_options_t options, typename... A>
@@ -4164,6 +4397,54 @@ js_set_property(js_env_t *env, js_value_t *object, const char *name) {
   return js_set_property<fn, options>(env, unmarshalled, name);
 }
 
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_set_property(js_env_t *env, const js_object_t &object, const js_name_t &name, typename js_function_info_t<fn>::data_type *data) {
+  int err;
+
+  js_handle_t value;
+  err = js_function_info_t<fn>::template marshall<options>(env, nullptr, 0, data, value);
+  if (err < 0) return err;
+
+  return js_set_property(env, object, name, value);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_set_property(js_env_t *env, const js_object_t &object, const char *name, typename js_function_info_t<fn>::data_type *data) {
+  int err;
+
+  js_handle_t value;
+  err = js_function_info_t<fn>::template marshall<options>(env, name, size_t(-1), data, value);
+  if (err < 0) return err;
+
+  return js_set_named_property(env, static_cast<js_value_t *>(object), name, static_cast<js_value_t *>(value));
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_set_property(js_env_t *env, js_value_t *object, const js_name_t &name, typename js_function_info_t<fn>::data_type *data) {
+  int err;
+
+  js_object_t unmarshalled;
+  err = js_type_info_t<js_object_t>::template unmarshall<static_cast<js_type_options_t>(options)>(env, object, unmarshalled);
+  if (err < 0) return err;
+
+  return js_set_property<fn, options>(env, unmarshalled, name, data);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_set_property(js_env_t *env, js_value_t *object, const char *name, typename js_function_info_t<fn>::data_type *data) {
+  int err;
+
+  js_object_t unmarshalled;
+  err = js_type_info_t<js_object_t>::template unmarshall<static_cast<js_type_options_t>(options)>(env, object, unmarshalled);
+  if (err < 0) return err;
+
+  return js_set_property<fn, options>(env, unmarshalled, name, data);
+}
+
 static inline auto
 js_get_element(js_env_t *env, const js_object_t &object, uint32_t index, js_handle_t &result) {
   return js_get_element(env, static_cast<js_value_t *>(object), index, static_cast<js_value_t **>(result));
@@ -4232,6 +4513,30 @@ js_set_element(js_env_t *env, js_value_t *object, uint32_t index) {
   if (err < 0) return err;
 
   return js_set_element<fn, options>(env, unmarshalled, index);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_set_element(js_env_t *env, const js_object_t &object, uint32_t index, typename js_function_info_t<fn>::data_type *data) {
+  int err;
+
+  js_handle_t value;
+  err = js_function_info_t<fn>::template marshall<options>(env, nullptr, 0, data, value);
+  if (err < 0) return err;
+
+  return js_set_element(env, object, index, value);
+}
+
+template <auto fn, js_function_options_t options = js_function_options_t()>
+static inline auto
+js_set_element(js_env_t *env, js_value_t *object, uint32_t index, typename js_function_info_t<fn>::data_type *data) {
+  int err;
+
+  js_object_t unmarshalled;
+  err = js_type_info_t<js_object_t>::template unmarshall<static_cast<js_type_options_t>(options)>(env, object, unmarshalled);
+  if (err < 0) return err;
+
+  return js_set_element<fn, options>(env, unmarshalled, index, data);
 }
 
 template <js_type_options_t options = js_type_options_t(), typename T, size_t N>

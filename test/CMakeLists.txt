@@ -28,9 +28,11 @@ set(tests
   create-function-return-date-arg-date.cc
   create-function-return-double.cc
   create-function-return-external-hot.cc
+  create-function-return-float-arg-float-hot.cc
   create-function-return-int32.cc
   create-function-return-int32-arg-optional-uint32-hot.cc
   create-function-return-int64.cc
+  create-function-return-optional-arg-optional.cc
   create-function-return-pair-arg-pair.cc
   create-function-return-pointer.cc
   create-function-return-shared-ptr.cc
@@ -53,6 +55,7 @@ set(tests
   create-function-return-unique-ptr.cc
   create-function-return-vector-int32.cc
   create-function-return-vector-int32-pending-exception.cc
+  create-function-return-variant-arg-variant.cc
   create-function-return-void.cc
   create-function-return-void-arg-array-int32.cc
   create-function-return-void-arg-arraybuffer.cc
@@ -89,6 +92,7 @@ set(tests
   create-function-return-void-arg-uint64.cc
   create-function-return-void-arg-unique-ptr.cc
   create-function-return-void-arg-vector-int32.cc
+  create-function-with-data-hot.cc
   create-function-with-statistics.cc
   create-object-with-properties.cc
   create-object-with-properties-handles.cc
@@ -112,6 +116,7 @@ set(tests
   set-get-property-literal-int32.cc
   set-get-property-literal-struct.cc
   set-get-property-literal-uint32.cc
+  set-property-function-with-data.cc
 )
 
 add_test_executables(
