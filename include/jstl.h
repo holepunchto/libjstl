@@ -373,6 +373,66 @@ private:
   js_ref_t *ref_;
 };
 
+struct js_scope_t {
+  explicit js_scope_t(js_env_t *env) : env_(env) {
+    int err;
+    err = js_open_handle_scope(env_, &scope_);
+    assert(err == 0);
+  }
+
+  js_scope_t(const js_scope_t &) = delete;
+
+  ~js_scope_t() {
+    int err;
+    err = js_close_handle_scope(env_, scope_);
+    assert(err == 0);
+  }
+
+  void
+  operator=(const js_scope_t &) = delete;
+
+  explicit operator js_handle_scope_t *() const {
+    return scope_;
+  }
+
+private:
+  js_env_t *env_;
+  js_handle_scope_t *scope_;
+};
+
+struct js_escapable_scope_t {
+  explicit js_escapable_scope_t(js_env_t *env) : env_(env) {
+    int err;
+    err = js_open_escapable_handle_scope(env_, &scope_);
+    assert(err == 0);
+  }
+
+  js_escapable_scope_t(const js_escapable_scope_t &) = delete;
+
+  ~js_escapable_scope_t() {
+    int err;
+    err = js_close_escapable_handle_scope(env_, scope_);
+    assert(err == 0);
+  }
+
+  void
+  operator=(const js_escapable_scope_t &) = delete;
+
+  explicit operator js_escapable_handle_scope_t *() const {
+    return scope_;
+  }
+
+private:
+  js_env_t *env_;
+  js_escapable_handle_scope_t *scope_;
+};
+
+template <typename T>
+static inline auto
+js_escape_handle(js_env_t *env, const js_escapable_scope_t &scope, const T &handle, T &result) {
+  return js_escape_handle(env, static_cast<js_escapable_handle_scope_t *>(scope), static_cast<js_value_t *>(handle), static_cast<js_value_t **>(result));
+}
+
 template <int check(js_env_t *, js_value_t *, bool *result)>
 static inline int
 js_check_value(js_env_t *env, js_value_t *value, const char *label) {
@@ -2855,16 +2915,9 @@ js__throw_exception(js_env_t *env) {
 
 static inline void
 js__throw_typed_exception(js_env_t *env) {
-  int err;
-
-  js_handle_scope_t *scope;
-  err = js_open_handle_scope(env, &scope);
-  assert(err == 0);
+  js_scope_t scope(env);
 
   js__throw_exception(env);
-
-  err = js_close_handle_scope(env, scope);
-  assert(err == 0);
 }
 #endif
 
@@ -3058,24 +3111,15 @@ private:
   static auto
   create_with_scope(js__index_sequence_t<I...>) {
     return +[](typename js_type_info_t<A>::type... args, js_typed_callback_info_t *info) noexcept -> result_t {
-      int err;
-
       if constexpr (options.statistics) options.statistics->event({js_function_call_t::typed});
 
       js_env_t *env;
       void *data;
       js__get_typed_callback_info<D>(info, env, data);
 
-      js_handle_scope_t *scope;
-      err = js_open_handle_scope(env, &scope);
-      assert(err == 0);
+      js_scope_t scope(env);
 
-      auto result = call<options>(env, data, js__index_sequence_t<I...>(), js__move(args)...);
-
-      err = js_close_handle_scope(env, scope);
-      assert(err == 0);
-
-      return result;
+      return call<options>(env, data, js__index_sequence_t<I...>(), js__move(args)...);
     };
   }
 
@@ -3091,19 +3135,14 @@ private:
       void *data;
       js__get_typed_callback_info<D>(info, env, data);
 
-      js_escapable_handle_scope_t *scope;
-      err = js_open_escapable_handle_scope(env, &scope);
-      assert(err == 0);
+      js_escapable_scope_t scope(env);
 
       auto result = call<options>(env, data, js__index_sequence_t<I...>(), js__move(args)...);
 
       if (result) {
-        err = js_escape_handle(env, scope, result, &result);
+        err = js_escape_handle(env, static_cast<js_escapable_handle_scope_t *>(scope), result, &result);
         assert(err == 0);
       }
-
-      err = js_close_escapable_handle_scope(env, scope);
-      assert(err == 0);
 
       return result;
     };
@@ -3191,22 +3230,15 @@ private:
   static auto
   create_with_scope(js__index_sequence_t<I...>) {
     return +[](typename js_type_info_t<A>::type... args, js_typed_callback_info_t *info) noexcept -> void {
-      int err;
-
       if constexpr (options.statistics) options.statistics->event({js_function_call_t::typed});
 
       js_env_t *env;
       void *data;
       js__get_typed_callback_info<D>(info, env, data);
 
-      js_handle_scope_t *scope;
-      err = js_open_handle_scope(env, &scope);
-      assert(err == 0);
+      js_scope_t scope(env);
 
       call<options>(env, data, js__index_sequence_t<I...>(), js__move(args)...);
-
-      err = js_close_handle_scope(env, scope);
-      assert(err == 0);
     };
   }
 
@@ -3509,6 +3541,25 @@ protected:
     result = value;
 
     return 0;
+  }
+};
+
+template <js_value_t *fn(js_env_t *, js_callback_info_t *), bool is_noexcept>
+struct js_function_info_t<fn, is_noexcept> {
+  using type = js_object_t;
+
+  using data_type = void;
+
+  template <js_function_options_t options, typename T>
+  static auto
+  marshall(js_env_t *env, const char *name, size_t len, T &result) {
+    return marshall<options>(env, name, len, nullptr, result);
+  }
+
+  template <js_function_options_t options, typename T>
+  static auto
+  marshall(js_env_t *env, const char *name, size_t len, void *data, T &result) {
+    return js_create_function(env, name, len, fn, data, static_cast<js_value_t **>(result));
   }
 };
 

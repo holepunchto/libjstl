@@ -13,6 +13,7 @@ set(tests
   create-external-arraybuffer-with-finalizer-detach.cc
   create-function-noexcept.cc
   create-function-pointer.cc
+  create-function-raw.cc
   create-function-receiver.cc
   create-function-receiver-no-env.cc
   create-function-throw.cc
@@ -102,6 +103,7 @@ set(tests
   create-threadsafe-function.cc
   create-threadsafe-function-no-callback.cc
   create-threadsafe-function-with-finalizer.cc
+  escape-handle.cc
   get-null.cc
   get-value-double.cc
   create-typedarray-data-cast.cc
