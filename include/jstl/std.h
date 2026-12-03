@@ -574,7 +574,7 @@ private:
   unmarshall(js_env_t *env, js_value_t *value, js_value_type_t type, std::variant<T...> &result, bool &found, std::index_sequence<I...>) {
     int err = 0;
 
-    (... || ((js_type_info_t<T>::signature & 0xff) == type && (found = true, err = unmarshall<options, I>(env, value, result), true)));
+    (void) (... || ((js_type_info_t<T>::signature & 0xff) == type && (found = true, err = unmarshall<options, I>(env, value, result), true)));
 
     return err;
   }
