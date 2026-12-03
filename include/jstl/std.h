@@ -10,6 +10,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <jstl.h>
@@ -467,12 +468,19 @@ struct js_type_info_t<std::optional<T>> {
 
   static constexpr auto signature = js_object;
 
+  static constexpr bool is_nullable =
+    (js_type_info_t<T>::signature & 0xff) == js_string ||
+    (js_type_info_t<T>::signature & 0xff) == js_object ||
+    (js_type_info_t<T>::signature & 0xff) == js_function;
+
   template <js_type_options_t options>
   static auto
   marshall(js_env_t *env, std::optional<T> &value, js_value_t *&result) {
     if (value) {
       return js_type_info_t<T>::template marshall<options>(env, *value, result);
     }
+
+    if constexpr (is_nullable) return js_get_null(env, &result);
 
     return js_get_undefined(env, &result);
   }
@@ -482,11 +490,16 @@ struct js_type_info_t<std::optional<T>> {
   unmarshall(js_env_t *env, js_value_t *value, std::optional<T> &result) {
     int err;
 
-    bool is_undefined;
-    err = js_is_undefined(env, value, &is_undefined);
+    bool is_none;
+    err = js_is_undefined(env, value, &is_none);
     if (err < 0) return err;
 
-    if (is_undefined) {
+    if (!is_none && is_nullable) {
+      err = js_is_null(env, value, &is_none);
+      if (err < 0) return err;
+    }
+
+    if (is_none) {
       result = std::nullopt;
     } else {
       T unmarshalled;
@@ -495,6 +508,87 @@ struct js_type_info_t<std::optional<T>> {
 
       result = std::optional(unmarshalled);
     }
+
+    return 0;
+  }
+};
+
+template <typename... T>
+constexpr bool
+js__has_distinct_value_types() {
+  int types[] = {(js_type_info_t<T>::signature & 0xff)...};
+
+  for (size_t i = 0; i < sizeof...(T); i++) {
+    for (size_t j = i + 1; j < sizeof...(T); j++) {
+      if (types[i] == types[j]) return false;
+    }
+  }
+
+  return true;
+}
+
+template <typename... T>
+struct js_type_info_t<std::variant<T...>> {
+  static_assert(js__has_distinct_value_types<T...>(), "The types of a variant must be told apart by their value type");
+
+  using type = js_value_t *;
+
+  static constexpr auto signature = js_object;
+
+  template <js_type_options_t options>
+  static auto
+  marshall(js_env_t *env, std::variant<T...> &value, js_value_t *&result) {
+    return std::visit(
+      [&](auto &alternative) {
+        return js_type_info_t<std::remove_cvref_t<decltype(alternative)>>::template marshall<options>(env, alternative, result);
+      },
+      value
+    );
+  }
+
+  template <js_type_options_t options>
+  static int
+  unmarshall(js_env_t *env, js_value_t *value, std::variant<T...> &result) {
+    int err;
+
+    js_value_type_t type;
+    err = js_typeof(env, value, &type);
+    if (err < 0) return err;
+
+    bool found = false;
+
+    err = unmarshall<options>(env, value, type, result, found, std::index_sequence_for<T...>());
+    if (err < 0) return err;
+
+    if (found) return 0;
+
+    err = js_throw_type_error(env, nullptr, "Value is not of any type of the variant");
+    assert(err == 0);
+
+    return js_pending_exception;
+  }
+
+private:
+  template <js_type_options_t options, size_t... I>
+  static int
+  unmarshall(js_env_t *env, js_value_t *value, js_value_type_t type, std::variant<T...> &result, bool &found, std::index_sequence<I...>) {
+    int err = 0;
+
+    (... || ((js_type_info_t<T>::signature & 0xff) == type && (found = true, err = unmarshall<options, I>(env, value, result), true)));
+
+    return err;
+  }
+
+  template <js_type_options_t options, size_t I>
+  static int
+  unmarshall(js_env_t *env, js_value_t *value, std::variant<T...> &result) {
+    int err;
+
+    std::variant_alternative_t<I, std::variant<T...>> unmarshalled;
+    err = js_type_info_t<decltype(unmarshalled)>::template unmarshall<options>(env, value, unmarshalled);
+    if (err < 0) return err;
+
+    result.template emplace<I>(std::move(unmarshalled));
 
     return 0;
   }
@@ -532,7 +626,7 @@ struct js_type_info_t<std::chrono::time_point<std::chrono::system_clock, D>> {
 
     // Converting a time that is NaN or out of range for D is undefined
     // behavior, so it's rejected even when checks are off.
-    if (!(time >= milliseconds_t((D::min)()).count() && time <= milliseconds_t((D::max)()).count())) {
+    if (!(time >= milliseconds_t((D::min) ()).count() && time <= milliseconds_t((D::max) ()).count())) {
       err = js_throw_range_error(env, nullptr, "Date is invalid or out of range");
       assert(err == 0);
 
