@@ -306,6 +306,15 @@ To create a function and assign it to a property in one step, use `js_set_proper
 err = js_set_property<add>(env, exports, "add");
 ```
 
+A plain C callback of type `js_value_t *(js_env_t *, js_callback_info_t *)` is passed through as is, so `fn` must read its own arguments with `js_get_callback_info()` and handle its own errors. The `result` is either a `js_handle_t` or a `js_object_t`, and the data, if given, may be a pointer of any type:
+
+```cpp
+static js_value_t *
+on_count(js_env_t *env, js_callback_info_t *info);
+
+err = js_set_property<on_count>(env, exports, "count", &calls);
+```
+
 #### `js_function_options_t`
 
 The options used when creating a native function, passed as the second template argument of `js_create_function()`:
@@ -375,6 +384,43 @@ If the function throws, the call fails with `js_pending_exception` and the excep
 #### `js_call_function_with_checkpoint<options>(js_env_t *, const js_function_t<R, A...> &, A... args, [R &result])`
 
 Like `js_call_function()`, but always performs a microtask checkpoint after the call. It must only be used when no JavaScript is already executing on the stack, such as when calling into JavaScript from the event loop. If in doubt, use `js_call_function()`, which performs microtask checkpoints as needed.
+
+### Handle scopes
+
+#### `js_scope_t`
+
+A handle scope that is open for as long as the `js_scope_t` lives, and is closed when it is destroyed. A `js_scope_t` can be neither copied nor moved:
+
+```cpp
+{
+  js_scope_t scope(env);
+
+  // Handles created here are released when the scope ends.
+}
+```
+
+#### `js_escapable_scope_t`
+
+Like `js_scope_t`, but a handle can be escaped from it with `js_escape_handle()`.
+
+#### `js_escape_handle(js_env_t *, const js_escapable_scope_t &, const T &handle, T &result)`
+
+Escape `handle` of handle type `T` from `scope`, so that `result` stays valid in the enclosing scope after the escapable scope is closed. A handle can only be escaped once from each scope:
+
+```cpp
+static js_object_t
+create(js_env_t *env) {
+  js_escapable_scope_t scope(env);
+
+  js_object_t object;
+  err = js_create_object(env, object);
+
+  js_object_t escaped;
+  err = js_escape_handle(env, scope, object, escaped);
+
+  return escaped;
+}
+```
 
 ### Persistent references
 
