@@ -109,6 +109,7 @@ set(tests
   create-typedarray-data-cast.cc
   create-typedarray-get-info.cc
   create-typedarray-get-info-any.cc
+  create-typedarray-get-info-arraybuffer.cc
   create-typedarray-get-info-copy.cc
   create-typedarray-get-info-data-cast.cc
   create-typedarray-get-info-move-assign.cc

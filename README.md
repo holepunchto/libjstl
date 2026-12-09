@@ -102,7 +102,7 @@ An `ArrayBuffer` in JavaScript. Create one with `js_create_arraybuffer()` or `js
 
 #### `js_typedarray_t<T>`
 
-A `TypedArray` in JavaScript with elements of type `T`, which must be one of `int8_t`, `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `int64_t`, `uint64_t`, `float`, or `double`. Aliases are provided for each, such as `js_uint8array_t` for `js_typedarray_t<uint8_t>` and `js_bigint64array_t` for `js_typedarray_t<int64_t>`. Create one with `js_create_typedarray()` and access its elements with `js_get_typedarray_info()`. Checked to be a `TypedArray` of the matching kind when unmarshalled.
+A `TypedArray` in JavaScript with elements of type `T`, which must be one of `int8_t`, `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `int64_t`, `uint64_t`, `float`, or `double`. Aliases are provided for each, such as `js_uint8array_t` for `js_typedarray_t<uint8_t>` and `js_bigint64array_t` for `js_typedarray_t<int64_t>`. Create one with `js_create_typedarray()` and access its elements with `js_get_typedarray_info()`, which can also give the `ArrayBuffer` it is a view of and its offset in bytes. Checked to be a `TypedArray` of the matching kind when unmarshalled.
 
 #### `js_typedarray_t<>`
 

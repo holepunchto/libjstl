@@ -4192,6 +4192,26 @@ js_get_typedarray_info(js_env_t *env, const js_typedarray_t<> &typedarray, T *&d
 
 template <js_typedarray_element T>
 static inline auto
+js_get_typedarray_info(js_env_t *env, const js_typedarray_t<T> &typedarray, T *&data, size_t &len, js_arraybuffer_t &arraybuffer, size_t &offset) {
+  return js_get_typedarray_info(env, static_cast<js_value_t *>(typedarray), nullptr, reinterpret_cast<void **>(&data), &len, static_cast<js_value_t **>(arraybuffer), &offset);
+}
+
+template <typename T>
+static inline auto
+js_get_typedarray_info(js_env_t *env, const js_typedarray_t<> &typedarray, T *&data, size_t &len, js_arraybuffer_t &arraybuffer, size_t &offset) {
+  int err;
+
+  js_typedarray_type_t type;
+  err = js_get_typedarray_info(env, static_cast<js_value_t *>(typedarray), &type, reinterpret_cast<void **>(&data), &len, static_cast<js_value_t **>(arraybuffer), &offset);
+  if (err < 0) return err;
+
+  len = len * js_typedarray_element_size(type) / sizeof(T);
+
+  return 0;
+}
+
+template <js_typedarray_element T>
+static inline auto
 js_get_typedarray_info(js_env_t *env, const js_typedarray_t<T> &typedarray, const T *&data, size_t &len) {
   return js_get_typedarray_info(env, static_cast<js_value_t *>(typedarray), nullptr, reinterpret_cast<void **>(const_cast<T **>(&data)), &len, nullptr, nullptr);
 }
