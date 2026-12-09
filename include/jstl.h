@@ -3931,6 +3931,11 @@ js_create_string(js_env_t *env, const utf8_t *value, size_t len, js_string_t &re
   return js_create_string_utf8(env, value, len, static_cast<js_value_t **>(result));
 }
 
+static inline auto
+js_create_string_latin1(js_env_t *env, const latin1_t *value, size_t len, js_string_t &result) {
+  return js_create_string_latin1(env, value, len, static_cast<js_value_t **>(result));
+}
+
 template <typename T>
 static inline auto
 js_create_arraybuffer(js_env_t *env, size_t len, T *&data, js_arraybuffer_t &result) {
@@ -4287,6 +4292,11 @@ js_get_value(js_env_t *env, const js_bigint_t &bigint, uint64_t &result) {
 static inline auto
 js_get_value(js_env_t *env, const js_bigint_t &bigint, uint64_t &result, bool &lossless) {
   return js_get_value_bigint_uint64(env, static_cast<js_value_t *>(bigint), &result, &lossless);
+}
+
+static inline auto
+js_get_value_string_latin1(js_env_t *env, const js_string_t &string, latin1_t *data, size_t len, size_t &result) {
+  return js_get_value_string_latin1(env, static_cast<js_value_t *>(string), data, len, &result);
 }
 
 static inline auto

@@ -79,7 +79,7 @@ A value in JavaScript that can name a property, that is a `string` or a `symbol`
 
 #### `js_string_t`
 
-A `string` in JavaScript. Create one with `js_create_string()`. Checked to be a `string` when unmarshalled.
+A `string` in JavaScript. Create one with `js_create_string()`, or with `js_create_string_latin1()` from Latin-1 text, and read it as Latin-1 with `js_get_value_string_latin1()`. Checked to be a `string` when unmarshalled.
 
 #### `js_symbol_t`
 

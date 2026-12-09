@@ -106,6 +106,8 @@ set(tests
   escape-handle.cc
   get-null.cc
   get-value-double.cc
+  create-string-latin1.cc
+  get-value-string-latin1.cc
   create-typedarray-data-cast.cc
   create-typedarray-get-info.cc
   create-typedarray-get-info-any.cc
